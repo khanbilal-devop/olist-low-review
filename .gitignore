@@ -1,0 +1,12 @@
+# Data: download it from Kaggle (see data/README.md)
+data/raw/
+data/*.db
+
+# Python and Jupyter
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# macOS
+.DS_Store

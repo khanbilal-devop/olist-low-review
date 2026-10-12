@@ -1,0 +1,9 @@
+# Tested with Python 3.14.3
+# the models in artifacts/ were saved with this scikit-learn version: load them with the same one
+pandas==3.1.2
+numpy==2.5.5
+scikit-learn==1.10.0
+joblib==1.6.0
+
+# Used by the notebook
+ipykernel==7.4.0
