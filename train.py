@@ -1,11 +1,11 @@
 """
-Train the two bad-review models.
+Train the two bad-review models and score the orders waiting for a review.
 
     python train.py
 
-Writes artifacts/review_purchase.joblib, artifacts/review_post_delivery.joblib
-and artifacts/meta.json. The reasons for the training rules are in
-low_review.ipynb.
+Writes artifacts/review_purchase.joblib, artifacts/review_post_delivery.joblib,
+artifacts/meta.json and artifacts/waiting_for_review_predictions.csv. The
+reasons for the training rules are in low_review.ipynb.
 """
 from __future__ import annotations
 
@@ -70,7 +70,7 @@ def training_orders(raw: pd.DataFrame, reviews: pd.DataFrame) -> tuple[pd.DataFr
 
 
 def main() -> None:
-    """Train both stages on the snapshot and save them."""
+    """Train both stages on the snapshot, save them, and write the predictions."""
     ap = argparse.ArgumentParser(description="Train the bad-review models.")
     ap.add_argument("--db", default=lr.DEFAULT_DB, help="snapshot database")
     args = ap.parse_args()
@@ -106,7 +106,15 @@ def main() -> None:
         json.dump(meta, fh, indent=2)
         fh.write("\n")
 
-    print("saved the models in", lr.ARTIFACTS)
+    # Delivered orders with no review yet: whom might customer service call today?
+    delivered = features["n_items"].notna() & features["order_delivered_customer_date"].notna()
+    waiting = sorted(features.index[delivered & ~features.index.isin(reviews["order_id"])])
+    x = features.loc[waiting, lr.STAGES["post_delivery"] + lr.TEXT_COLS]
+    p_low = models["post_delivery"].predict_proba(x)[:, 1]
+    out = os.path.join(lr.ARTIFACTS, "waiting_for_review_predictions.csv")
+    pd.DataFrame({"order_id": waiting, "p_low_review": p_low}).to_csv(out, index=False)
+    print(f"delivered orders waiting for a review: {len(waiting):,}, expected bad reviews: {p_low.sum():.0f}")
+    print("saved the models and predictions in", lr.ARTIFACTS)
 
 
 if __name__ == "__main__":
