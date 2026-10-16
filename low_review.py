@@ -1,15 +1,21 @@
 """
-Build the features for the Olist bad-review models.
+Predict whether an Olist customer will leave a bad review (1 or 2 stars).
 
-The features come from the snapshot database (data/olist_snapshot.db). The
-checkout stage uses only what is known when the customer clicks Buy; the
-after-delivery stage also uses how the delivery went.
+    from low_review import predict_low_review
+    predict_low_review(["<order_id>"], stage="purchase")        # known at checkout
+    predict_low_review(["<order_id>"], stage="post_delivery")   # after the parcel arrived
+
+Features come from the snapshot database (data/olist_snapshot.db, or the path
+in the environment variable OLIST_DB). The trained models are loaded from
+artifacts/. The same feature code is used for training (train.py) and here.
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 
+import joblib
 import pandas as pd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,6 +33,8 @@ DELIVERY_COLS = ["days_late", "delivery_days", "arrived_late"]
 # The number columns each stage uses (both stages also use TEXT_COLS)
 STAGES = {"purchase": NUMBER_COLS,
           "post_delivery": NUMBER_COLS + DELIVERY_COLS}
+
+_cache: dict = {}
 
 
 def build_features(db_path: str) -> pd.DataFrame:
@@ -116,3 +124,79 @@ def prepare_features(raw: pd.DataFrame, median_weight: float, median_volume: flo
     d["delivery_days"] = (delivered - d["order_purchase_timestamp"]).dt.total_seconds() / 86400
     d["arrived_late"] = (d["days_late"] > 0).astype(int)
     return d
+
+
+def _load() -> dict:
+    """Load the two models and the features once, and keep them for later calls."""
+    db = os.path.abspath(os.environ.get("OLIST_DB", DEFAULT_DB))
+    if not os.path.exists(db):
+        raise ValueError(f"database not found: {db}. Run: python build_snapshot.py")
+    meta_path = os.path.join(ARTIFACTS, "meta.json")
+    if not os.path.exists(meta_path):
+        raise ValueError("no trained models in artifacts/. Run: python train.py")
+    key = (db, os.path.getmtime(db), os.path.getmtime(meta_path))
+    if _cache.get("key") != key:
+        with open(meta_path) as fh:
+            meta = json.load(fh)
+        _cache["features"] = prepare_features(build_features(db), meta["median_weight_g"],
+                                              meta["median_volume_cm3"])
+        _cache["models"] = {}
+        for stage in STAGES:
+            _cache["models"][stage] = joblib.load(os.path.join(ARTIFACTS, f"review_{stage}.joblib"))
+        _cache["key"] = key
+    return _cache
+
+
+def _check_ids(order_ids, features: pd.DataFrame) -> list[str]:
+    """Return order_ids as a list, or raise ValueError if any cannot be scored."""
+    if isinstance(order_ids, (str, bytes)) or not hasattr(order_ids, "__iter__"):
+        raise ValueError("order_ids must be a list of order ids.")
+    ids = list(order_ids)
+    for oid in ids:
+        if not isinstance(oid, str) or oid not in features.index:
+            raise ValueError(f"unknown order id: {oid!r}.")
+        if pd.isna(features.at[oid, "n_items"]):
+            raise ValueError(f"order {oid!r} has no items, so it cannot be scored.")
+    return ids
+
+
+def predict_low_review(order_ids: list[str], stage: str) -> list[float]:
+    """Chance that each order's lowest review score is 1 or 2.
+
+    Parameters
+    ----------
+    order_ids : list[str]
+        Orders to score.
+    stage : {"purchase", "post_delivery"}
+        "purchase" uses only what is known at checkout. "post_delivery" also
+        uses how the delivery went, so it works only for delivered orders and
+        only for questions asked after delivery.
+
+    Returns
+    -------
+    list[float]
+        One probability per order, in the same order as order_ids.
+
+    Raises
+    ------
+    ValueError
+        For an unknown stage, an unknown order, an order with no items, or
+        stage="post_delivery" on an order that has not been delivered.
+    """
+    if stage not in STAGES:
+        raise ValueError(f"stage must be 'purchase' or 'post_delivery', got {stage!r}.")
+    state = _load()
+    features = state["features"]
+    ids = _check_ids(order_ids, features)
+    if not ids:
+        return []
+    if stage == "post_delivery":
+        not_delivered = []
+        for oid in ids:
+            if pd.isna(features.at[oid, "order_delivered_customer_date"]):
+                not_delivered.append(oid)
+        if not_delivered:
+            raise ValueError(f"stage='post_delivery' needs delivered orders; not delivered yet: "
+                             f"{not_delivered[:5]!r}. Use stage='purchase' for these.")
+    x = features.loc[ids, STAGES[stage] + TEXT_COLS]
+    return [float(p) for p in state["models"][stage].predict_proba(x)[:, 1]]
