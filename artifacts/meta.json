@@ -1,0 +1,9 @@
+{
+  "snapshot_date": "2018-05-01",
+  "training_orders": 67453,
+  "bad_reviews": 9190,
+  "median_weight_g": 800.0,
+  "median_volume_cm3": 7722.0,
+  "scikit_learn": "1.10.0",
+  "python": "3.14.3"
+}
